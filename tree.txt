@@ -1,0 +1,100 @@
+.
+├── __pycache__
+│   └── streamlit_app.cpython-311.pyc
+├── create_architecture_notebooks.sh
+├── data
+│   ├── chroma_db
+│   │   ├── 497d1480-f333-40b2-8095-083bd90938e4
+│   │   │   ├── data_level0.bin
+│   │   │   ├── header.bin
+│   │   │   ├── length.bin
+│   │   │   └── link_lists.bin
+│   │   └── chroma.sqlite3
+│   ├── gold
+│   │   ├── dim_constructors
+│   │   │   └── dim_constructors.parquet
+│   │   ├── dim_drivers
+│   │   │   └── dim_drivers.parquet
+│   │   ├── dim_races
+│   │   │   └── dim_races.parquet
+│   │   ├── fact_session_results
+│   │   │   └── fact_session_results.parquet
+│   │   └── ref_nationality_region
+│   │       └── ref_nationality_region.parquet
+│   └── nlp_corpus
+│       ├── eval_prompts.jsonl
+│       ├── race_reports
+│       │   └── 2024_2026_race_summaries.jsonl
+│       └── regulations
+│           ├── sporting_technical_notes.md
+│           └── steward_incident_patterns.md
+├── f1_graph.graphml
+├── F1-LLM-RAG-plan.pages
+├── nlp_rag
+│   ├── __init__.py
+│   ├── __pycache__
+│   │   ├── __init__.cpython-311.pyc
+│   │   ├── __init__.cpython-313.pyc
+│   │   ├── classical_nlp.cpython-311.pyc
+│   │   ├── classical_nlp.cpython-313.pyc
+│   │   ├── config.cpython-311.pyc
+│   │   ├── config.cpython-313.pyc
+│   │   ├── evaluate_pipeline.cpython-311.pyc
+│   │   ├── evaluate_pipeline.cpython-313.pyc
+│   │   ├── graph_orchestrator.cpython-311.pyc
+│   │   ├── graph_orchestrator.cpython-313.pyc
+│   │   ├── reranker_grader.cpython-311.pyc
+│   │   └── reranker_grader.cpython-313.pyc
+│   ├── classical_nlp.py
+│   ├── config.py
+│   ├── evaluate_pipeline.py
+│   ├── graph_orchestrator.py
+│   ├── ml_engine
+│   │   ├── __init__.py
+│   │   ├── __pycache__
+│   │   │   ├── __init__.cpython-311.pyc
+│   │   │   ├── __init__.cpython-313.pyc
+│   │   │   ├── parallel_ml_runner.cpython-311.pyc
+│   │   │   └── parallel_ml_runner.cpython-313.pyc
+│   │   └── parallel_ml_runner.py
+│   ├── reranker_grader.py
+│   └── stores
+│       ├── __init__.py
+│       ├── __pycache__
+│       │   ├── __init__.cpython-311.pyc
+│       │   ├── __init__.cpython-313.pyc
+│       │   ├── chroma_vector_store.cpython-311.pyc
+│       │   ├── chroma_vector_store.cpython-313.pyc
+│       │   ├── duckdb_sql_store.cpython-311.pyc
+│       │   ├── duckdb_sql_store.cpython-313.pyc
+│       │   ├── neo4j_graph_store.cpython-311.pyc
+│       │   └── neo4j_graph_store.cpython-313.pyc
+│       ├── chroma_vector_store.py
+│       ├── duckdb_sql_store.py
+│       └── neo4j_graph_store.py
+├── notebooks
+│   └── 07-nlp-hybrid-rag
+│       ├── 01_hybrid_classical_modern_rag_eval_kdd.ipynb
+│       ├── 01_hybrid_classical_modern_rag_eval.ipynb
+│       ├── 02_sec1_input_classical_orchestration.ipynb
+│       ├── 03_sec2_hybrid_multi_store_retrieval.ipynb
+│       ├── 04_sec3_parallel_ml_engine.ipynb
+│       ├── 05_sec4_compression_reranker_grader.ipynb
+│       └── 06_sec5_synthesis_and_benchmarks.ipynb
+├── planning
+│   ├── Unified Multi-Agentic Multi-Graph + Hybrid Multi-Store + Multi-Model Architecture.png
+│   ├── Unified Multi-Agentic Multi-Graph + Hybrid Multi-Store + Multi-Model F1 Architecture Reference.pdf
+│   ├── Unified_AgenticRAG_Plan.pages
+│   ├── Unified_F1_Architecture_Illustrated_KT_Reference.pdf
+│   └── Unified_F1_Architecture_KT_Guide_Component_Level.pdf
+├── README.md
+├── scripts
+│   ├── logs
+│   │   └── nlp_rag
+│   │       ├── hybrid_rag_20261205_075350.log
+│   │       └── hybrid_rag_20261205_075537.log
+│   └── run_hybrid_rag.sh
+├── streamlit_app.py
+└── tree.txt
+
+26 directories, 72 files

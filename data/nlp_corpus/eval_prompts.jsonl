@@ -1,0 +1,10 @@
+{"query": "What is the average points and position gain for Lewis Hamilton in 2024?", "intent": "sql_stats"}
+{"query": "How many races did each constructor win in the 2025 season?", "intent": "sql_stats"}
+{"query": "Trace the multi-hop relationship between drivers, constructors, circuits, and seasons for Silverstone.", "intent": "graph_lineage"}
+{"query": "Which constructors has a driver raced for across different seasons and circuits?", "intent": "graph_lineage"}
+{"query": "What are the DRS activation rules and track limits time penalties in the regulations?", "intent": "text_rules"}
+{"query": "How do safety cars and tire degradation affect race strategy and steward decisions?", "intent": "text_rules"}
+{"query": "Predict podium probability and DNF risk for Hamilton at Silverstone.", "intent": "ml_prediction"}
+{"query": "Estimate race win likelihood and expected position gain from grid slot 4.", "intent": "ml_prediction"}
+{"query": "Predict P3 likelihood for HAM at Silverstone considering tire strategy, past circuit results, and regulations.", "intent": "hybrid"}
+{"query": "Compare constructor reliability stats, driver-team graph history, and safety car rules for a race win prediction.", "intent": "hybrid"}
