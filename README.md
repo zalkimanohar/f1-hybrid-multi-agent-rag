@@ -1,202 +1,126 @@
-# 🏎️ F1 Race Analytics — Version 3.0
-### End‑to‑End Medallion Data Engineering Pipeline + Hybrid LLM‑RAG, Neo4j Knowledge Graph & Multi‑Model AI Engine
+# Formula 1 Racing Analytics (1950–2025): Hybrid Classical + Multi-Agentic RAG Architecture
 
-**F1-Race-3.0** is a complete, privacy-first local data engineering and AI analytics platform built specifically for Formula 1 World Championship data (1950–2025). 
-
-It unifies a **Databricks-style Medallion Architecture** (PySpark, Parquet, shell-script incremental batch orchestration) with an enterprise-grade **Hybrid Vector & Graph RAG system (Neo4j + Vector Store)**, an **Automated Task-Aware Multi-Model Machine Learning Engine** (6 parallel models), and a **local LLM runner via Ollama (Llama 3)**—all accessible through a unified **FastAPI** backend and **Streamlit** analytics & conversational AI dashboard.
+An end-to-end Formula 1 racing analytics and predictive intelligence system spanning **1950–2025**. It pairs **classical NLP** (TF-IDF n-grams, NMF/LDA topic modeling, and `LogisticRegression` / `LinearSVC` intent classification) with **hybrid multi-store retrieval** (DuckDB Gold Parquet tables, Neo4j / GraphML lineage, and ChromaDB + lexical Reciprocal Rank Fusion), a **6-model parallel ML engine** (`xgboost`, `lightgbm`, `isolation_forest`, `tabnet`, `tft_prophet`, `graphsage_gnn`), **reranking & relevance grading**, and **local LLM synthesis via Ollama**.
 
 ---
 
-## 🧱 System Architecture Overview
+## Architecture Overview
 
-### 1. Data Engineering Layer (Medallion Architecture)
-* **Bronze Layer:** Incremental raw ingestion (CSV/JSON), automated batch detection, and metadata tagging (`batch_id`, timestamps, SHA-256 lineage).
-* **Silver Layer:** Schema standardization, data type enforcement, sentinel/outlier flagging, and conformed Parquet generation.
-* **Gold Layer:** Star-schema dimensional modeling (`dim_races`, `dim_constructors`, `dim_drivers`, `ref_nationality_region`) and granular fact tables (`fact_session_results`).
-
-### 2. AI, Knowledge Graph & Multi-Model Layer (`Graphic-LlmRag`)
-* **Knowledge Graph (`graph_store/`):** Neo4j graph database modeling complex F1 entity relationships (driver-constructor lineages, teammate rivalry chains, circuit histories).
-* **Hybrid RAG Engine (`rag_engine/`):** Combines semantic vector retrieval with Neo4j graph traversal and deterministic pandas/Parquet aggregations for zero-hallucination, citation-backed responses.
-* **Multi-Model ML Engine (`ml_engine/`):** Automated task-aware training, auto-labeling, evaluation, and model registry supporting 6 parallel baselines for race outcome, podium probability, and pit strategy predictions.
-* **Local LLM Inference:** Powered by **Ollama (`llama3`)** running locally for complete data privacy.
-
-### 3. Unified Serving & Dashboard Layer
-* **FastAPI Backend (`api/`):** Decoupled REST API exposing RAG query endpoints, graph traversals, and ML inference routes with interactive Swagger docs.
-* **Streamlit Dashboard (`LLM_Stremlit/`):** Multi-view interactive analytics dashboard featuring historical telemetry/standings visualizations alongside a ChatGPT-style conversational F1 data assistant.
+1. **Input, Classical NLP & LangGraph Orchestration (`nlp_rag/classical_nlp.py`, `nlp_rag/graph_orchestrator.py`)**
+   - Routes queries across intents (`sql_stats`, `graph_lineage`, `text_rules`, `ml_prediction`, `hybrid`) and detects predictive targets (`race_win`, `podium`, `dnf_risk`, `points_scored`, `position_gain`).
+2. **Hybrid Multi-Store Retrieval (`nlp_rag/stores/`)**
+   - **DuckDB SQL Store (`duckdb_sql_store.py`):** Queries Gold Parquet datasets (`dim_constructors`, `dim_drivers`, `dim_races`, `fact_session_results`, `ref_nationality_region`).
+   - **Neo4j & GraphML Store (`neo4j_graph_store.py`, `f1_graph.graphml`):** Explores multi-hop relationships across drivers, constructors, races, circuits, and seasons.
+   - **ChromaDB + TF-IDF Hybrid Store (`chroma_vector_store.py`):** Combines dense vector retrieval and lexical n-grams with Reciprocal Rank Fusion (RRF) over race reports and regulations (`data/nlp_corpus/`).
+3. **6-Model Parallel ML Engine (`nlp_rag/ml_engine/parallel_ml_runner.py`)**
+   - Evaluates `xgboost`, `lightgbm`, `isolation_forest`, `tabnet`, `tft_prophet`, and `graphsage_gnn` in parallel, reporting held-out **F1, Precision, Recall, Accuracy** and active-query predictions (`X_query`).
+4. **Reranking, Evidence Merging & Relevance Grading (`nlp_rag/reranker_grader.py`)**
+   - Deduplicates and merges multi-store evidence, grades relevance, and applies bounded retry loops (`max_grader_loops`).
+5. **Evaluation, Benchmarks & Interactive UI (`nlp_rag/evaluate_pipeline.py`, `streamlit_app.py`, `notebooks/07-nlp-hybrid-rag/`)**
+   - Benchmarks TF-IDF baselines against hybrid reranked retrieval (`data/nlp_corpus/eval_prompts.jsonl`), provides KDD-aligned `.ipynb` notebooks (`01`–`06`), and serves an interactive Streamlit dashboard.
 
 ---
 
-## 📂 Unified Project Directory Structure
+## Project Directory Structure
 
 ```text
-F-Race/
+├── streamlit_app.py
+├── create_architecture_notebooks.sh
+├── f1_graph.graphml
 ├── data/
-│   ├── landing/                        # Incremental raw batch dropzones (<batch_id>/)
-│   ├── bronze/                         # Raw ingested Parquet tables
-│   ├── silver/                         # Cleaned & standardized Parquet tables
-│   └── gold/                           # Dimensional & Fact Parquet models
-│       ├── dim_constructors/
-│       │   └── dim_constructors.parquet
-│       ├── dim_drivers/
-│       │   └── dim_drivers.parquet
-│       ├── dim_races/
-│       │   └── dim_races.parquet
-│       ├── fact_session_results/
-│       │   └── fact_session_results.parquet
-│       └── ref_nationality_region/
-│           └── ref_nationality_region.parquet
-│
-├── notebooks/                          # PySpark Medallion transformation notebooks
-│   └── 00-common/
-│       └── 01_environment_config.ipynb
-│
-├── scripts/                            # Medallion batch orchestration scripts
-│   ├── main.sh
-│   ├── run_orchestration.sh
-│   ├── run_pipeline.sh
-│   └── run_dashboard.sh
-│
-└── Graphic-LlmRag/                     # Hybrid AI, Graph & Multi-Model Engine
-    ├── api/
-    │   ├── __init__.py
-    │   └── app.py                      # FastAPI server endpoints
-    ├── LLM_Stremlit/
-    │   ├── __init__.py
-    │   └── app.py                      # Unified Streamlit Analytics & AI Chat UI
-    ├── graph_store/
-    │   ├── __init__.py
-    │   └── neo4j_connector.py          # Neo4j Cypher graph ingestion & traversal
-    ├── ml_engine/
-    │   ├── __init__.py
-    │   ├── autolabel.py                # Automated target & feature engineering
-    │   ├── evaluator.py                # Cross-model benchmarking
-    │   ├── registry/                   # Serialized multi-model artifacts
-    │   └── trainer.py                  # Parallel 6-model training pipeline
-    ├── rag_engine/
-    │   ├── __init__.py
-    │   ├── embedder.py                 # Local text/metadata embedding generator
-    │   ├── retriever.py                # Hybrid Vector + Graph + SQL/Pandas retriever
-    │   └── vector_store.py             # Local vector index management
-    ├── scripts/
-    │   └── run_pipeline.sh             # AI/Graph indexing & ML training trigger
-    ├── requirements.txt
-    └── README.md
+│   ├── chroma_db/
+│   ├── gold/
+│   │   ├── dim_constructors/
+│   │   ├── dim_drivers/
+│   │   ├── dim_races/
+│   │   ├── fact_session_results/
+│   │   └── ref_nationality_region/
+│   └── nlp_corpus/
+│       ├── eval_prompts.jsonl
+│       ├── race_reports/
+│       └── regulations/
+├── nlp_rag/
+│   ├── __init__.py
+│   ├── classical_nlp.py
+│   ├── config.py
+│   ├── evaluate_pipeline.py
+│   ├── graph_orchestrator.py
+│   ├── reranker_grader.py
+│   ├── ml_engine/
+│   │   ├── __init__.py
+│   │   └── parallel_ml_runner.py
+│   └── stores/
+│       ├── __init__.py
+│       ├── chroma_vector_store.py
+│       ├── duckdb_sql_store.py
+│       └── neo4j_graph_store.py
+├── notebooks/
+│   └── 07-nlp-hybrid-rag/
+│       ├── 01_hybrid_classical_modern_rag_eval.ipynb
+│       ├── 01_hybrid_classical_modern_rag_eval_kdd.ipynb
+│       ├── 02_sec1_input_classical_orchestration.ipynb
+│       ├── 03_sec2_hybrid_multi_store_retrieval.ipynb
+│       ├── 04_sec3_parallel_ml_engine.ipynb
+│       ├── 05_sec4_compression_reranker_grader.ipynb
+│       └── 06_sec5_synthesis_and_benchmarks.ipynb
+├── planning/
+└── scripts/
+    ├── logs/
+    └── run_hybrid_rag.sh
 ```
 
 ---
 
-## ⚙️ Prerequisites & Environment Setup
+## Prerequisites & Runtime Checklist
 
-### 1. System Requirements
-* **Python:** 3.10+
-* **Java / Spark:** OpenJDK 11/17 (required for PySpark Medallion transformations)
-* **Neo4j:** Local Neo4j Desktop or Docker instance running (`bolt://localhost:7687`)
-* **Ollama:** Installed locally for LLM inference
+Before every run, verify that:
+- **Neo4j is running and healthy** (and `f1_graph.graphml` is present if graph fallback/inspection is used).
+- **Ollama** is installed and reachable locally.
+- Your Python environment has the required dependencies (`duckdb`, `chromadb`, `scikit-learn`, `xgboost`, `lightgbm`, `langgraph`, `streamlit`, `pandas`, `numpy`, `matplotlib`) installed.
 
-### 2. Install Python Dependencies
-Install dependencies for both the PySpark data pipeline and the `Graphic-LlmRag` AI engine:
+---
+
+## How to Run
+
+### 1. Ensure Neo4j Is Running & Healthy
+Verify your Neo4j service/database is started and accepting connections before running graph-backed queries or scripts.
+
+### 2. Start Ollama & Pull `llama3`
+In a terminal session, start the local Ollama server and ensure the `llama3` model is available:
 
 ```bash
-# Core Data Engineering packages
-pip install pyspark papermill streamlit pandas
-
-# AI, Neo4j, FastAPI & ML Engine packages
-cd Graphic-LlmRag
-pip install -r requirements.txt
+ollama serve
 ```
 
-### 3. Configure Local Services (Ollama & Neo4j)
-1. **Start Neo4j:** Ensure your local Neo4j database is active and update your connection credentials in `Graphic-LlmRag/graph_store/neo4j_connector.py` (or via environment variables `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`).
-2. **Start Ollama & Pull Llama 3:**
-   ```bash
-   ollama pull llama3
-   ollama serve
-   ```
-
----
-
-## 🔄 Step 1: Run the Incremental Data Engineering Pipeline
-
-Each incoming data drop resides in `data/landing/<batch_id>/` (e.g., `data/landing/20250101_090000/`).
-
-### Automated Full Pipeline Execution
-Runs log cleanup, batch detection, Bronze → Silver → Gold transformations, and batch completion:
+In a separate terminal (or once the server is listening), pull `llama3`:
 
 ```bash
-bash scripts/main.sh --workspace "/Users/manoharazalki"
+ollama pull llama3
 ```
 
-### Manual Batch Execution
-```bash
-export WORKSPACE="/Users/manoharazalki/F1-Analytics"
-export BATCH_ID="2025-02"
-
-bash scripts/run_orchestration.sh
-bash scripts/run_pipeline.sh
-```
-
----
-
-## 🧠 Step 2: Sync Neo4j Knowledge Graph, Vector Store & ML Registry
-
-Once the Gold Parquet tables are updated, populate the Neo4j graph, refresh vector embeddings, and update the multi-model ML registry:
+### 3. Run the Hybrid RAG Pipeline Script
+Execute the pipeline runner script from the project root:
 
 ```bash
-cd Graphic-LlmRag
-bash scripts/run_pipeline.sh
+./scripts/run_hybrid_rag.sh
 ```
 
----
-
-## 🚀 Step 3: Launch the FastAPI Backend & Streamlit Dashboard
-
-The AI and analytics layer operates on a decoupled **FastAPI + Streamlit** architecture.
-
-### 1. Start the FastAPI Backend
-Open a terminal tab inside `Graphic-LlmRag/` and launch Uvicorn:
+### 4. Launch the Streamlit Application
+Start the interactive dashboard:
 
 ```bash
-cd Graphic-LlmRag
-uvicorn api.app:app --reload --host 127.0.0.1 --port 8000
+streamlit run streamlit_app.py
 ```
-> 🌐 **Interactive Swagger API Docs:** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-
-### 2. Start the Streamlit Unified Dashboard
-Open a second terminal tab inside `Graphic-LlmRag/` and launch Streamlit:
-
-```bash
-cd dashboard
-streamlit run app.py
-```
-> 📊 **Streamlit Dashboard & AI Assistant:** [http://localhost:8501](http://localhost:8501)
 
 ---
 
-## 📊 Key Dashboard Capabilities
+## KDD Notebooks (`notebooks/07-nlp-hybrid-rag/`)
 
-* **Interactive F1 Analytics:** Explore historical driver standings, constructor dominance eras, circuit statistics, and data quality profiling metrics directly from the Gold Parquet layer.
-* **Conversational Hybrid LLM-RAG:** Ask complex natural language questions (in English or Spanish) backed by deterministic Gold data figures, Neo4j teammate/constructor relationship graphs, and inline evidence citations.
-* **Multi-Model Predictive Insights:** Query real-time podium probabilities and race strategy predictions generated by the 6-model automated ML engine.
+All notebooks follow the **KDD (Knowledge Discovery in Databases)** stages (**Selection**, **Pre-Processing**, **Transformation**, **Data Mining**, and **Interpretation & Evaluation**):
 
----
-
-## 🏷️ Versioning
-
-* **v1.0:** Initial PySpark ETL & Gold dimensional schema
-* **v2.0 (`F1-Race-2.0`):** End-to-end incremental batch orchestration, shell automation, and classic Streamlit dashboard
-* **v3.0 (`F1-Race-3.0`):** Integration of Neo4j Knowledge Graph, Hybrid Vector/Graph RAG, 6-Model ML Engine, Ollama Llama 3 inference, and FastAPI + Streamlit unified interface
-
----
-
-## 👨‍💻 Author
-
-**Manohar Anand Zalki**  
-Munich, Germany  
-MSc Applied Data Science & AI  
-
----
-
-## 🏁 License
-
-* **Code & Pipeline Architecture:** MIT License — Free to use, modify, and distribute.
-* **Underlying Formula 1 Datasets (Jolpica-F1 / Ergast & OpenF1):** Governed by [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) with attribution and [OpenF1](https://openf1.org/).
+- `01_hybrid_classical_modern_rag_eval.ipynb` & `01_hybrid_classical_modern_rag_eval_kdd.ipynb` — End-to-end hybrid evaluation, 6-model metrics, and ablation.
+- `02_sec1_input_classical_orchestration.ipynb` — Classical NLP intent classification and target detection.
+- `03_sec2_hybrid_multi_store_retrieval.ipynb` — DuckDB SQL, Neo4j/GraphML, and text corpus retrieval.
+- `04_sec3_parallel_ml_engine.ipynb` — 6-model parallel ML training, held-out metrics, and `X_query` scoring.
+- `05_sec4_compression_reranker_grader.ipynb` — Evidence candidate merging and relevance grading checks.
+- `06_sec5_synthesis_and_benchmarks.ipynb` — Benchmark prompt evaluation and error analysis.
