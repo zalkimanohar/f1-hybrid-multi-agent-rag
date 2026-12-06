@@ -6,6 +6,7 @@ without breaking existing caller contracts or fallback behavior.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import sys
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import numpy as np
@@ -222,9 +223,24 @@ def _build_single_estimator(model_name: str, task: str, seed: int) -> Any:
         try:
             from lightgbm import LGBMClassifier, LGBMRegressor
 
+            extra_kw: Dict[str, Any] = (
+                {"n_jobs": 1, "num_threads": 1} if sys.platform == "darwin" else {}
+            )
             if task == "regression":
-                return LGBMRegressor(n_estimators=80, learning_rate=0.08, random_state=seed, verbose=-1)
-            return LGBMClassifier(n_estimators=80, learning_rate=0.08, random_state=seed, verbose=-1)
+                return LGBMRegressor(
+                    n_estimators=80,
+                    learning_rate=0.08,
+                    random_state=seed,
+                    verbose=-1,
+                    **extra_kw,
+                )
+            return LGBMClassifier(
+                n_estimators=80,
+                learning_rate=0.08,
+                random_state=seed,
+                verbose=-1,
+                **extra_kw,
+            )
         except Exception:
             if task == "regression":
                 return GradientBoostingRegressor(n_estimators=80, random_state=seed)
