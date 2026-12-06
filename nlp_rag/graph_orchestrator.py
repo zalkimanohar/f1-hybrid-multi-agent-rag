@@ -189,6 +189,33 @@ def _format_history_for_prompt(chat_history: Optional[List[Dict[str, str]]], max
     return "\n".join(lines) if lines else "None (first turn)."
 
 
+def _clean_concise_answer(text: str) -> str:
+    """Trim robotic preambles, raw subgraph dumps, and performance metric lines from the answer."""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+
+    # Strip common robotic lead-ins
+    cleaned = re.sub(
+        r"^(?:here is a (?:direct |concise )?answer[:\s-]*|based on the provided evidence[^.\n]*[.\n]\s*)",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    # Strip raw graph/evidence dumps or latency/telemetry metric lines
+    drop_patterns = [
+        r"\n+here are the relevant graph subgraphs:.*",
+        r"\n+\[graphml_fallback[^\n]*(\n+.*)?",
+        r"\n+note that this information is based on historical data.*",
+        r"\n+(?:latency|rerank_score|grader_verdict|intent_confidence|turn latency)[:\s].*",
+    ]
+    for pat in drop_patterns:
+        cleaned = re.sub(pat, "", cleaned, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    return cleaned
+
+
 def _build_synthesis_prompt(
     query: str,
     intent: str,
@@ -200,7 +227,7 @@ def _build_synthesis_prompt(
     ml_f1_metrics: Optional[Dict[str, Dict[str, Dict[str, float]]]] = None,
 ) -> str:
     ev_lines = "\n".join(
-        f"- [{item.get('source', 'evidence')} | id={item.get('id', 'n/a')} | rerank_score={float(item.get('rerank_score', 0.0)):.4f}] {item.get('text', '')}"
+        f"- [{item.get('source', 'evidence')}] {item.get('text', '')}"
         for item in top_evidence
     ) or "No supporting evidence retrieved."
 
@@ -216,28 +243,24 @@ def _build_synthesis_prompt(
         ml_f1_metrics=ml_f1_metrics,
     )
     lb_text = (
-        f"Highest-scoring ML model (by {lb.get('ranking_metric', 'f1')}): {lb.get('winner_model')} "
-        f"(winner_f1/score={lb.get('winner_score')}, overall_f1_mean={lb.get('overall_mean')}, "
-        f"overall_query_mean={lb.get('overall_query_mean', 'n/a')}, models_evaluated={lb.get('model_count')})"
+        f"Top model: {lb.get('winner_model')} (score={lb.get('winner_score')}, "
+        f"mean={lb.get('overall_mean')}, models={lb.get('model_count')})"
     )
 
     return (
-        "You are an expert Formula 1 race strategist and data analyst responding like a helpful AI assistant.\n"
-        "Provide a clear, direct, well-structured answer strictly grounded in the retrieved evidence and ML outputs below.\n"
-        "Strict Grounding & Style Rules:\n"
-        "1. Begin immediately with the answer—never use robotic lead-ins like 'Here is a direct answer' or 'Based on the provided evidence'.\n"
-        "2. Only cite numbers, driver names, seasons/years, or model scores that appear explicitly in Top Reranked Evidence or ML Predictions below. Never fabricate seasons, eras, point totals, or percentages.\n"
-        "3. Distinguish clearly between ML targets (race_win, podium, dnf_risk, points_scored, position_gain), ML model names (xgboost, lightgbm, isolation_forest, tabnet, tft_prophet, graphsage_gnn), held-out F1/precision/recall/accuracy, X_query predictions, and rerank_score.\n"
-        "4. Use concise headings or bullet points when comparing rules, SQL/graph records, and ML scores.\n"
-        "5. Respect prior conversation context for follow-ups while keeping facts grounded in the retrieved evidence.\n\n"
+        "You are a concise Formula 1 data assistant.\n"
+        "Give a **to-the-point answer with a little explanation** strictly grounded in the facts below.\n"
+        "Rules:\n"
+        "1. Start immediately with a direct, to-the-point answer in 1–2 sentences.\n"
+        "2. Add only a brief explanation (2–3 short sentences or up to 3 concise bullets) explaining why based on the retrieved evidence or ML output.\n"
+        "3. Do NOT include performance metrics, latency/timing numbers, rerank scores, confidence scores, raw graph/SQL dumps, or disclaimers.\n"
+        "4. Never invent facts, drivers, seasons, or numbers not present in the context below.\n\n"
         f"Recent Conversation:\n{history_formatted}\n\n"
-        f"Current User Question: {query}\n"
-        f"Routed Intent: {intent}\n"
-        f"Auto-Detected ML Target: {detected_target or 'position_gain'}\n"
-        f"ML Leaderboard Summary: {lb_text}\n\n"
-        f"Top Reranked Evidence:\n{ev_lines}\n\n"
-        f"ML Predictions & Held-Out Metrics:\n{ml_formatted}\n\n"
-        "Response:"
+        f"User Question: {query}\n"
+        f"Target Focus: {detected_target or 'position_gain'} | {lb_text}\n\n"
+        f"Retrieved Evidence:\n{ev_lines}\n\n"
+        f"Model Outputs:\n{ml_formatted}\n\n"
+        "Concise Answer:"
     )
 
 
@@ -268,7 +291,7 @@ def _synthesize_with_ollama(
         "model": model,
         "prompt": prompt,
         "stream": False,
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0.2, "num_predict": 220},
     }
     req = request.Request(
         url=f"{base_url.rstrip('/')}/api/generate",
@@ -279,7 +302,7 @@ def _synthesize_with_ollama(
     try:
         with request.urlopen(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            ans = str(data.get("response", "")).strip()
+            ans = _clean_concise_answer(str(data.get("response", "")))
             return ans or None
     except (error.URLError, TimeoutError, json.JSONDecodeError, Exception):
         return None
@@ -312,7 +335,7 @@ def _stream_with_ollama(
         "model": model,
         "prompt": prompt,
         "stream": True,
-        "options": {"temperature": 0.2},
+        "options": {"temperature": 0.2, "num_predict": 220},
     }
     req = request.Request(
         url=f"{base_url.rstrip('/')}/api/generate",
@@ -341,32 +364,35 @@ def _synthesize_deterministic_fallback(
     detected_target: Optional[str] = None,
     ml_f1_metrics: Optional[Dict[str, Dict[str, Dict[str, float]]]] = None,
 ) -> str:
-    parts: List[str] = [
-        f"### Response for: {query}",
-        f"*Ollama LLM synthesis was unavailable or timed out; summarizing retrieved evidence and ML predictions for intent `{intent}` (target `{detected_target or 'position_gain'}`).*",
-    ]
+    """Short, to-the-point fallback answer with brief explanation when Ollama is unavailable."""
+    brief_points: List[str] = []
+    for item in (top_evidence or [])[:2]:
+        txt = re.sub(r"\s+", " ", str(item.get("text", "")).strip())
+        if txt:
+            brief_points.append(txt[:220] + ("..." if len(txt) > 220 else ""))
 
-    if top_evidence:
-        parts.append("\n#### Top Reranked Evidence")
-        for idx, item in enumerate(top_evidence, 1):
-            src = item.get("source", "evidence")
-            score = float(item.get("rerank_score", 0.0))
-            txt = str(item.get("text", "")).strip()
-            parts.append(f"{idx}. **[{src}]** (rerank_score `{score:.4f}`): {txt}")
-    else:
-        parts.append("\n#### Top Reranked Evidence\n- No matching evidence retrieved.")
+    target_key = detected_target or "position_gain"
+    target_scores = (ml_predictions or {}).get(target_key)
+    top_model_note = ""
+    if isinstance(target_scores, dict) and target_scores:
+        numeric_items = [
+            (k, float(v)) for k, v in target_scores.items() if isinstance(v, (int, float))
+        ]
+        if numeric_items:
+            best_m, best_v = max(numeric_items, key=lambda kv: kv[1])
+            top_model_note = f"For **{target_key}**, **{best_m}** leads with `{best_v:.4f}`."
 
-    if ml_predictions or ml_f1_metrics:
-        parts.append("\n#### Parallel ML Predictions & F1 Metrics")
-        parts.append(
-            _format_ml_predictions(
-                ml_predictions,
-                detected_target=detected_target,
-                ml_f1_metrics=ml_f1_metrics,
-            )
+    if brief_points and top_model_note:
+        lead = f"{brief_points[0]} {top_model_note}".strip()
+        extra = f"Additional context: {brief_points[1]}" if len(brief_points) > 1 else ""
+        return _clean_concise_answer(f"{lead}\n\n{extra}".strip())
+    if brief_points:
+        return _clean_concise_answer(
+            f"{brief_points[0]}\n\n{brief_points[1] if len(brief_points) > 1 else ''}".strip()
         )
-
-    return "\n".join(parts)
+    if top_model_note:
+        return _clean_concise_answer(f"{top_model_note} Computed across active models for `{intent}`.")
+    return f"No grounded evidence or model output was returned for: {query}"
 
 
 @dataclass
@@ -569,7 +595,6 @@ class HybridRAGRunner:
         if (intent in {"text_rules", "hybrid"} or not (sql_cands or graph_cands)) and self.vector_store is not None:
             vector_cands = self.vector_store.query_hybrid_rrf(active_q, n_results=10)
 
-        # Always run the Parallel ML Engine across all configured targets (6 models per target).
         if self.ml_engine is not None:
             rng = np.random.default_rng(42)
             targets = list(

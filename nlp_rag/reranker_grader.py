@@ -17,10 +17,10 @@ def merge_evidence_candidates(
 
     for group in candidate_lists:
         for item in group or []:
-            text = str(item.get("text", "")).strip()
+            text = re.sub(r"\s+", " ", str(item.get("text", "")).strip())
             if not text:
                 continue
-            norm_text = re.sub(r"\s+", " ", text.lower())
+            norm_text = text.lower()
             dedup_key = str(item.get("id") or norm_text[:160])
             if dedup_key in seen_keys or norm_text in seen_keys:
                 continue
@@ -134,7 +134,7 @@ class RelevanceGrader:
             "prompt": prompt,
             "stream": False,
             "format": "json",
-            "options": {"temperature": 0.0},
+            "options": {"temperature": 0.0, "num_predict": 160},
         }
         req = request.Request(
             url=f"{self.ollama_base_url}/api/generate",
@@ -161,25 +161,26 @@ class RelevanceGrader:
     ) -> Dict[str, Any]:
         ml_preds = ml_predictions or {}
         evidence_block = "\n".join(
-            f"- [{ev.get('source', 'src')} | score={ev.get('rerank_score', 0.0)}] {ev.get('text', '')}"
+            f"- [{ev.get('source', 'src')}] {ev.get('text', '')}"
             for ev in top_evidence
         ) or "No evidence retrieved."
 
         target_line = f"Auto-Detected ML Target: {detected_target}\n" if detected_target else ""
         llm_prompt = (
             "You are a strict RAG evidence grader for Formula 1 analytics.\n"
+            "Check if the evidence and model outputs are sufficient to give a concise, to-the-point answer with a brief explanation.\n"
             f"User Query: {query}\n"
             f"{target_line}"
             f"ML Predictions: {json.dumps(ml_preds)}\n"
             f"Top Evidence:\n{evidence_block}\n\n"
             "Respond ONLY with JSON having keys: "
-            '{"passed": true/false, "critique": "short reason", "rewritten_query": "refined search query"}'
+            '{"passed": true/false, "critique": "short 1-sentence reason", "rewritten_query": "refined search query"}'
         )
         parsed = self._call_ollama_json(llm_prompt)
         if isinstance(parsed, dict) and "passed" in parsed:
             passed = bool(parsed["passed"])
-            critique = str(parsed.get("critique", "LLM grader evaluation"))
-            rewritten = str(parsed.get("rewritten_query") or self._heuristic_rewrite(query, retry_count))
+            critique = str(parsed.get("critique", "LLM grader evaluation")).strip()
+            rewritten = str(parsed.get("rewritten_query") or self._heuristic_rewrite(query, retry_count)).strip()
             return {
                 "passed": passed,
                 "verdict": "YES" if passed else "NO",
@@ -188,7 +189,6 @@ class RelevanceGrader:
                 "grader_mode": "ollama_llm",
             }
 
-        # Deterministic fallback when local Ollama daemon is not running
         has_evidence = len(top_evidence) > 0
         best_score = max((float(x.get("rerank_score", 0.0)) for x in top_evidence), default=-999.0)
         q_terms = [w for w in re.findall(r"[a-z0-9_]+", query.lower()) if len(w) > 3]
@@ -198,22 +198,13 @@ class RelevanceGrader:
 
         passed = bool(has_evidence and coverage_ok and best_score >= self.min_score_threshold)
         if passed:
-            critique = (
-                f"Top-{len(top_evidence)} evidence items cover query terms ({matched_terms}/{len(q_terms)}) "
-                f"with best score {best_score}."
-            )
+            critique = f"Top-{len(top_evidence)} items match {matched_terms}/{len(q_terms)} query terms."
             rewritten = query
         elif retry_count >= max_retries:
-            critique = (
-                f"Max retries ({max_retries}) reached; proceeding with best available evidence "
-                f"(best_score={best_score})."
-            )
+            critique = f"Retry limit ({max_retries}) reached; using best available evidence."
             rewritten = query
         else:
-            critique = (
-                f"Insufficient grounding (evidence_count={len(top_evidence)}, "
-                f"matched_terms={matched_terms}/{len(q_terms)}, best_score={best_score})."
-            )
+            critique = f"Missing term coverage ({matched_terms}/{len(q_terms)}); rewriting query."
             rewritten = self._heuristic_rewrite(query, retry_count)
 
         return {

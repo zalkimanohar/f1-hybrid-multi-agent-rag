@@ -4,8 +4,10 @@ Multi-Turn Streaming Chat, and Per-Question Agent, Graph, and ML Telemetry.
 """
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -45,7 +47,7 @@ from nlp_rag.config import CONFIG
 from nlp_rag.evaluate_pipeline import run_ablation_suite
 from nlp_rag.graph_orchestrator import HybridRAGRunner
 
-APP_BUILD_VERSION = 4
+APP_BUILD_VERSION = 6
 
 st.set_page_config(
     page_title="F1 Hybrid NLP & Multi-Agent Workbench",
@@ -103,6 +105,26 @@ CUSTOM_CSS = """
         overflow: hidden;
         text-overflow: ellipsis;
     }
+    .answer-highlight-box {
+        background: linear-gradient(135deg, rgba(34, 197, 94, 0.12), rgba(16, 185, 129, 0.05));
+        border: 1px solid rgba(34, 197, 94, 0.35);
+        border-left: 5px solid #22c55e;
+        border-radius: 10px;
+        padding: 1rem 1.2rem;
+        color: #f8fafc;
+        font-size: 1rem;
+        line-height: 1.58;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+    }
+    .answer-badge {
+        display: inline-block;
+        font-size: 0.72rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #86efac;
+        margin-bottom: 0.45rem;
+    }
     .topic-pill {
         display: inline-block;
         background: rgba(225, 6, 0, 0.14);
@@ -143,6 +165,51 @@ SAMPLE_F1_PROMPTS: List[Dict[str, str]] = [
 ]
 
 DEFAULT_QUERY = SAMPLE_F1_PROMPTS[-1]["question"]
+
+
+def _extract_highlighted_answer(raw_answer: str, query_text: str = "") -> str:
+    """Return only a concise, to-the-point answer with a little explanation (no raw dumps/metrics)."""
+    text = str(raw_answer or "").strip()
+    if not text:
+        return "No answer returned."
+
+    strip_patterns = [
+        r"\n+here are the relevant graph subgraphs:.*",
+        r"\n+\[graphml_fallback[^\n]*(\n+.*)?",
+        r"\n+note that this information is based on historical data.*",
+        r"\n+(?:latency|turn latency|rerank_score|grader_verdict|intent_confidence)[:\s].*",
+    ]
+    for pat in strip_patterns:
+        text = re.sub(pat, "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    q_clean = re.sub(r"\s+", " ", str(query_text or "").strip()).lower()
+    lines = text.splitlines()
+    if lines and q_clean and re.sub(r"\s+", " ", lines[0].strip()).lower() == q_clean:
+        lines = lines[1:]
+    text = "\n".join(lines).strip()
+
+    paragraphs = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    filtered_paras = [
+        p
+        for p in paragraphs
+        if not re.match(r"^\[?(?:graphml_fallback|neo4j|duckdb|chroma|rerank_score)", p, flags=re.IGNORECASE)
+    ]
+    concise = "\n\n".join((filtered_paras or paragraphs)[:2]).strip()
+    return concise or "No concise answer available."
+
+
+def _render_highlighted_answer_box(answer_text: str, target_slot: Any = None) -> None:
+    escaped = html.escape(answer_text).replace("\n\n", "<br><br>").replace("\n", "<br>")
+    markup = (
+        f'<div class="answer-highlight-box">'
+        f'<div class="answer-badge">Concise Answer &amp; Brief Explanation</div>'
+        f'<div>{escaped}</div>'
+        f'</div>'
+    )
+    if target_slot is not None:
+        target_slot.markdown(markup, unsafe_allow_html=True)
+    else:
+        st.markdown(markup, unsafe_allow_html=True)
 
 
 def _build_runner_with_six_models() -> HybridRAGRunner:
@@ -422,7 +489,6 @@ def summarize_ml_winner_and_accuracy(
             acc_str = f"{metric_primary} | Overall F1: {winner_mean_f1:.4f} | X_query Mean: {winner_mean_q:.4f}"
             return (winner_label, acc_str, target_rows)
 
-    # Fallback when only ml_predictions is available
     model_totals: Dict[str, List[float]] = {}
     for target, scores in ml_preds.items():
         if not isinstance(scores, dict) or not scores:
@@ -539,7 +605,7 @@ def _execute_query_safely(
             "grader_critique": f"Graph recursion limit hit: {exc}",
             "retry_count": getattr(CONFIG, "max_grader_loops", 2),
             "synthesis_mode": "error_guard",
-            "final_answer": f"**Guard Triggered:** LangGraph hit the recursion limit before completion: `{exc}`",
+            "final_answer": f"LangGraph hit the recursion limit before completion: {exc}",
             "sql_candidates": [],
             "graph_candidates": [],
             "vector_candidates": [],
@@ -648,10 +714,10 @@ def main() -> None:
                 st.session_state["last_rag_elapsed_ms"] = elapsed_ms
 
                 if not should_stream:
-                    final_ans = str(res_obj.get("final_answer", "")).strip()
-                    if final_ans:
+                    clean_ans = _extract_highlighted_answer(res_obj.get("final_answer", ""), query_text=query)
+                    if clean_ans:
                         st.session_state["chat_history"].append({"role": "user", "content": query})
-                        st.session_state["chat_history"].append({"role": "assistant", "content": final_ans})
+                        st.session_state["chat_history"].append({"role": "assistant", "content": clean_ans})
 
         res: Dict[str, Any] = st.session_state["last_rag_result"]
         elapsed_ms: float = float(st.session_state.get("last_rag_elapsed_ms", 0.0))
@@ -663,22 +729,29 @@ def main() -> None:
 
         with ans_col:
             st.markdown("#### Assistant Response")
-            with st.container(border=True):
-                if should_stream:
-                    t_stream0 = time.perf_counter()
-                    token_gen, synth_label = runner.stream_synthesis(res)
-                    streamed_text = st.write_stream(token_gen)
-                    stream_ms = (time.perf_counter() - t_stream0) * 1000.0
-                    final_text = str(streamed_text or "").strip()
-                    res["final_answer"] = final_text
-                    res["synthesis_mode"] = synth_label
-                    st.session_state["last_rag_elapsed_ms"] = elapsed_ms + stream_ms
-                    if final_text:
-                        st.session_state["chat_history"].append({"role": "user", "content": query})
-                        st.session_state["chat_history"].append({"role": "assistant", "content": final_text})
-                else:
-                    raw_ans = str(res.get("final_answer", "")).strip()
-                    st.markdown(raw_ans or "*No response generated.*")
+            answer_slot = st.empty()
+            if should_stream:
+                t_stream0 = time.perf_counter()
+                token_gen, synth_label = runner.stream_synthesis(res)
+                accumulated = ""
+                for token in token_gen:
+                    accumulated += token
+                    _render_highlighted_answer_box(
+                        _extract_highlighted_answer(accumulated, query_text=query),
+                        target_slot=answer_slot,
+                    )
+                stream_ms = (time.perf_counter() - t_stream0) * 1000.0
+                concise_text = _extract_highlighted_answer(accumulated, query_text=query)
+                res["final_answer"] = concise_text
+                res["synthesis_mode"] = synth_label
+                st.session_state["last_rag_elapsed_ms"] = elapsed_ms + stream_ms
+                _render_highlighted_answer_box(concise_text, target_slot=answer_slot)
+                if concise_text:
+                    st.session_state["chat_history"].append({"role": "user", "content": query})
+                    st.session_state["chat_history"].append({"role": "assistant", "content": concise_text})
+            else:
+                concise_ans = _extract_highlighted_answer(str(res.get("final_answer", "")), query_text=query)
+                _render_highlighted_answer_box(concise_ans, target_slot=answer_slot)
 
             turns_n = len(st.session_state["chat_history"]) // 2
             if turns_n > 0:
