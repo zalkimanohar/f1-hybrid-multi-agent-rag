@@ -1,4 +1,4 @@
-"""Stateful LangGraph multi-agent orchestrator combining Classical NLP routing,
+"""Stateful LangGraph multi-agent orchestrator combining Classical NLP + Pre-Trained Hybrid routing,
 Hybrid Multi-Store retrieval (DuckDB SQL, Neo4j/GraphML, ChromaDB+TF-IDF RRF),
 Parallel ML Engine (F1, Precision, Recall, Accuracy & X_query), BAAI/bge-reranker-v2-m3,
 Relevance Grader, and Ollama synthesis.
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple, TypedDict
 from urllib import error, request
@@ -16,6 +17,7 @@ from langgraph.graph import END, StateGraph
 
 from nlp_rag.classical_nlp import (
     ClassicalIntentClassifier,
+    HybridIntentClassifier,
     TfidfLexicalRetriever,
     load_corpus_chunks,
     load_labeled_prompts,
@@ -35,7 +37,9 @@ class HybridRAGState(TypedDict, total=False):
     detected_target: str
     intent: str
     intent_confidence: float
+    intent_mode: str
     classical_route: str
+    stage_timings_ms: Dict[str, float]
     sql_candidates: List[Dict[str, Any]]
     graph_candidates: List[Dict[str, Any]]
     vector_candidates: List[Dict[str, Any]]
@@ -195,7 +199,6 @@ def _clean_concise_answer(text: str) -> str:
     if not cleaned:
         return ""
 
-    # Strip common robotic lead-ins
     cleaned = re.sub(
         r"^(?:here is a (?:direct |concise )?answer[:\s-]*|based on the provided evidence[^.\n]*[.\n]\s*)",
         "",
@@ -203,7 +206,6 @@ def _clean_concise_answer(text: str) -> str:
         flags=re.IGNORECASE,
     ).strip()
 
-    # Strip raw graph/evidence dumps or latency/telemetry metric lines
     drop_patterns = [
         r"\n+here are the relevant graph subgraphs:.*",
         r"\n+\[graphml_fallback[^\n]*(\n+.*)?",
@@ -399,6 +401,7 @@ def _synthesize_deterministic_fallback(
 class HybridRAGRunner:
     config: HybridRAGConfig = field(default_factory=lambda: CONFIG)
     intent_classifier: Optional[ClassicalIntentClassifier] = None
+    hybrid_intent_classifier: Optional[HybridIntentClassifier] = None
     tfidf_retriever: Optional[TfidfLexicalRetriever] = None
     sql_store: Optional[DuckDBGoldSQLStore] = None
     graph_store: Optional[Neo4jMultiGraphStore] = None
@@ -423,9 +426,19 @@ class HybridRAGRunner:
         if self.tfidf_retriever is None:
             self.tfidf_retriever = TfidfLexicalRetriever(ngram_range=(1, 2)).fit_chunks(chunks)
 
+        texts, labels = load_labeled_prompts(self.config.eval_prompts_path)
         if self.intent_classifier is None:
-            texts, labels = load_labeled_prompts(self.config.eval_prompts_path)
-            self.intent_classifier = ClassicalIntentClassifier(classifier_type="logreg", ngram_range=(1, 2)).fit(texts, labels)
+            self.intent_classifier = ClassicalIntentClassifier(
+                classifier_type="logreg", ngram_range=(1, 2)
+            ).fit(texts, labels)
+
+        if self.hybrid_intent_classifier is None and getattr(self.config, "enable_hybrid_intent", True):
+            self.hybrid_intent_classifier = HybridIntentClassifier(
+                classifier_type="logreg",
+                embedding_model_name=self.config.embedding_model,
+                classical_weight=getattr(self.config, "classical_intent_weight", 0.55),
+                pretrained_weight=getattr(self.config, "pretrained_intent_weight", 0.45),
+            ).fit(texts, labels)
 
         if self.sql_store is None:
             self.sql_store = DuckDBGoldSQLStore(self.config.gold_dir)
@@ -538,18 +551,35 @@ class HybridRAGRunner:
         X_q_fb = rng.normal(0.25, 0.8, size=(8, 4))
         return X_fb, y_fb, X_q_fb, task
 
+    def _record_timing(self, state: HybridRAGState, stage: str, elapsed_ms: float) -> Dict[str, float]:
+        timings = dict(state.get("stage_timings_ms") or {})
+        timings[stage] = round(float(timings.get(stage, 0.0)) + float(elapsed_ms), 2)
+        return timings
+
     def _node_classical_and_intent(self, state: HybridRAGState) -> HybridRAGState:
+        t0 = time.perf_counter()
         active_q = state.get("rewritten_query") or state["query"]
+        mode_cfg = str(getattr(self.config, "hybrid_intent_mode", "combined") or "combined").lower()
+        use_hybrid = bool(getattr(self.config, "enable_hybrid_intent", True)) and mode_cfg != "classical_only"
+
         rule_pred = _infer_rule_intent(active_q)
         if rule_pred is not None:
             intent, conf = rule_pred
+            intent_mode = "rule_guard"
+        elif use_hybrid and self.hybrid_intent_classifier is not None:
+            pred = self.hybrid_intent_classifier.predict_with_confidence([active_q])[0]
+            intent = str(pred["intent"])
+            conf = float(pred["confidence"])
+            intent_mode = str(pred.get("mode", "combined_classical_pretrained"))
         elif self.intent_classifier is not None:
             pred = self.intent_classifier.predict_with_confidence([active_q])[0]
             intent = str(pred["intent"])
             conf = float(pred["confidence"])
+            intent_mode = "classical_only"
         else:
             intent = "hybrid"
             conf = 0.5
+            intent_mode = "fallback"
 
         detected_target = _detect_target_variable(
             active_q, getattr(self.config, "ml_targets", None)
@@ -562,15 +592,19 @@ class HybridRAGRunner:
             "hybrid": "all_stores_and_ml",
         }
         retries = min(int(state.get("retry_count", 0) or 0), self._max_retries)
+        timings = self._record_timing(state, "classical_and_intent", (time.perf_counter() - t0) * 1000.0)
         return {
             "intent": intent,
             "intent_confidence": conf,
+            "intent_mode": intent_mode,
             "detected_target": detected_target,
             "classical_route": route_map.get(intent, "all_stores_and_ml"),
             "retry_count": retries,
+            "stage_timings_ms": timings,
         }
 
     def _node_retrieve_hybrid_and_ml(self, state: HybridRAGState) -> HybridRAGState:
+        t0 = time.perf_counter()
         active_q = state.get("rewritten_query") or state["query"]
         intent = state.get("intent", "hybrid")
         detected_target = state.get("detected_target") or _detect_target_variable(
@@ -593,7 +627,10 @@ class HybridRAGRunner:
             graph_cands = self.graph_store.to_evidence_candidates(sub_rows)
 
         if (intent in {"text_rules", "hybrid"} or not (sql_cands or graph_cands)) and self.vector_store is not None:
-            vector_cands = self.vector_store.query_hybrid_rrf(active_q, n_results=10)
+            vector_cands = self.vector_store.query_hybrid_rrf(
+                active_q,
+                n_results=max(10, int(getattr(self.config, "top_k_per_store", 15))),
+            )
 
         if self.ml_engine is not None:
             rng = np.random.default_rng(42)
@@ -628,6 +665,7 @@ class HybridRAGRunner:
             detected_target=detected_target,
             ml_f1_metrics=ml_f1_metrics,
         )
+        timings = self._record_timing(state, "retrieve_hybrid_and_ml", (time.perf_counter() - t0) * 1000.0)
         return {
             "detected_target": detected_target,
             "sql_candidates": sql_cands,
@@ -636,9 +674,11 @@ class HybridRAGRunner:
             "ml_predictions": ml_preds,
             "ml_f1_metrics": ml_f1_metrics,
             "ml_leaderboard": leaderboard,
+            "stage_timings_ms": timings,
         }
 
     def _node_rerank_candidates(self, state: HybridRAGState) -> HybridRAGState:
+        t0 = time.perf_counter()
         active_q = state.get("rewritten_query") or state["query"]
         ml_cands: List[Dict[str, Any]] = []
         if self.ml_engine is not None:
@@ -656,9 +696,11 @@ class HybridRAGRunner:
             top5 = self.reranker.rerank(active_q, merged, top_k=self.config.rerank_top_k)
         else:
             top5 = merged[: self.config.rerank_top_k]
-        return {"reranked_top5": top5}
+        timings = self._record_timing(state, "rerank_candidates", (time.perf_counter() - t0) * 1000.0)
+        return {"reranked_top5": top5, "stage_timings_ms": timings}
 
     def _node_grade_evidence(self, state: HybridRAGState) -> HybridRAGState:
+        t0 = time.perf_counter()
         active_q = state.get("rewritten_query") or state["query"]
         detected_target = state.get("detected_target") or _detect_target_variable(
             active_q, getattr(self.config, "ml_targets", None)
@@ -685,15 +727,18 @@ class HybridRAGRunner:
         verdict = str(grading.get("verdict", "YES" if passed else "NO"))
         if retry_count >= self._max_retries and not passed:
             verdict = f"{verdict} (max_retries_reached)"
+        timings = self._record_timing(state, "grade_evidence", (time.perf_counter() - t0) * 1000.0)
         return {
             "grader_passed": passed,
             "grader_verdict": verdict,
             "grader_critique": str(grading.get("critique", "")),
             "grader_mode": str(grading.get("grader_mode", "deterministic_fallback")),
             "rewritten_query": str(grading.get("rewritten_query") or active_q),
+            "stage_timings_ms": timings,
         }
 
     def _node_rewrite_query(self, state: HybridRAGState) -> HybridRAGState:
+        t0 = time.perf_counter()
         current_retry = min(int(state.get("retry_count", 0) or 0), self._max_retries)
         next_retry = min(current_retry + 1, self._max_retries)
         base_q = state.get("rewritten_query") or state["query"]
@@ -702,12 +747,15 @@ class HybridRAGRunner:
             if base_q != state["query"]
             else f"{state['query']} Formula 1 race telemetry regulations strategy statistics"
         )
+        timings = self._record_timing(state, "rewrite_query", (time.perf_counter() - t0) * 1000.0)
         return {
             "retry_count": next_retry,
             "rewritten_query": rewritten,
+            "stage_timings_ms": timings,
         }
 
     def _node_synthesize_answer(self, state: HybridRAGState) -> HybridRAGState:
+        t0 = time.perf_counter()
         q = state["query"]
         intent = state.get("intent", "hybrid")
         detected_target = state.get("detected_target")
@@ -733,8 +781,14 @@ class HybridRAGRunner:
             ml_leaderboard=leaderboard,
             ml_f1_metrics=ml_f1,
         )
+        timings = self._record_timing(state, "synthesize_answer", (time.perf_counter() - t0) * 1000.0)
         if ollama_ans:
-            return {"final_answer": ollama_ans, "synthesis_mode": "ollama_llm", "ml_leaderboard": leaderboard}
+            return {
+                "final_answer": ollama_ans,
+                "synthesis_mode": "ollama_llm",
+                "ml_leaderboard": leaderboard,
+                "stage_timings_ms": timings,
+            }
 
         fallback_ans = _synthesize_deterministic_fallback(
             query=q,
@@ -744,7 +798,12 @@ class HybridRAGRunner:
             detected_target=detected_target,
             ml_f1_metrics=ml_f1,
         )
-        return {"final_answer": fallback_ans, "synthesis_mode": "deterministic_fallback", "ml_leaderboard": leaderboard}
+        return {
+            "final_answer": fallback_ans,
+            "synthesis_mode": "deterministic_fallback",
+            "ml_leaderboard": leaderboard,
+            "stage_timings_ms": timings,
+        }
 
     def stream_synthesis(self, state: HybridRAGState) -> Tuple[Iterator[str], str]:
         """Yield streamed response tokens for UI rendering and report synthesis mode."""
@@ -843,6 +902,7 @@ class HybridRAGRunner:
             "chat_history": chat_history or [],
             "detected_target": detected_target,
             "retry_count": 0,
+            "stage_timings_ms": {},
         }
         safe_recursion_limit = max(50, (self._max_retries + 3) * 8)
         return self._compiled_graph.invoke(

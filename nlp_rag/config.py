@@ -21,6 +21,23 @@ def _env_int(name: str, default: int, min_val: int = 0) -> int:
         return default
 
 
+def _env_float(name: str, default: float, min_val: float = 0.0, max_val: float = 1.0) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return min(max_val, max(min_val, float(raw.strip())))
+    except ValueError:
+        return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class HybridRAGConfig:
     project_root: Path = Path(__file__).resolve().parent.parent
@@ -34,6 +51,13 @@ class HybridRAGConfig:
     ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3")
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
     reranker_model: str = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3")
+
+    # Combined Classical + Pre-Trained Hybrid settings (Phase 1)
+    enable_hybrid_intent: bool = _env_bool("ENABLE_HYBRID_INTENT", True)
+    hybrid_intent_mode: str = os.getenv("HYBRID_INTENT_MODE", "combined")  # "classical_only" | "combined"
+    classical_intent_weight: float = _env_float("CLASSICAL_INTENT_WEIGHT", 0.55, 0.0, 1.0)
+    pretrained_intent_weight: float = _env_float("PRETRAINED_INTENT_WEIGHT", 0.45, 0.0, 1.0)
+    hybrid_low_conf_threshold: float = _env_float("HYBRID_LOW_CONF_THRESHOLD", 0.65, 0.0, 1.0)
 
     # Neo4j connection settings
     neo4j_uri: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")

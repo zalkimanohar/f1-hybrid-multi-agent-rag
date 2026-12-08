@@ -120,10 +120,26 @@ class ChromaHybridTextStore:
             })
         return items
 
-    def query_hybrid_rrf(self, query_text: str, n_results: int = 10, rrf_k: int = 60) -> List[Dict[str, Any]]:
+    def query_hybrid_rrf(
+        self,
+        query_text: str,
+        n_results: int = 10,
+        rrf_k: int = 60,
+        dense_weight: float = 1.0,
+        lexical_weight: float = 1.0,
+    ) -> List[Dict[str, Any]]:
         """Combine dense ChromaDB retrieval and TF-IDF + N-gram lexical retrieval via Reciprocal Rank Fusion."""
         dense_hits = self.query_dense(query_text, n_results=max(n_results * 2, 10))
-        lex_hits = self.lexical_retriever.retrieve(query_text, top_k=max(n_results * 2, 10)) if self.lexical_retriever else []
+        lex_hits = (
+            self.lexical_retriever.retrieve(query_text, top_k=max(n_results * 2, 10))
+            if self.lexical_retriever
+            else []
+        )
+
+        dw = max(0.0, float(dense_weight))
+        lw = max(0.0, float(lexical_weight))
+        if dw == 0.0 and lw == 0.0:
+            dw, lw = 1.0, 1.0
 
         fused: Dict[str, Dict[str, Any]] = {}
         for item in dense_hits:
@@ -136,13 +152,13 @@ class ChromaHybridTextStore:
                 "metadata": item.get("metadata", {}),
                 "dense_rank": rank,
                 "tfidf_rank": None,
-                "rrf_score": 1.0 / (rrf_k + rank),
+                "rrf_score": dw * (1.0 / (rrf_k + rank)),
             }
 
         for item in lex_hits:
             cid = item["chunk_id"]
             rank = item["rank"]
-            rrf_add = 1.0 / (rrf_k + rank)
+            rrf_add = lw * (1.0 / (rrf_k + rank))
             lookup_meta = self._chunk_lookup.get(cid, {})
             fallback_meta = {
                 k: lookup_meta[k]

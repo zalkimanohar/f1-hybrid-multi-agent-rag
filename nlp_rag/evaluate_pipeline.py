@@ -1,10 +1,50 @@
-"""Evaluation and ablation harness for TF-IDF lexical retrieval vs. Hybrid GraphRAG + 6-model ML."""
+"""Evaluation and ablation harness for TF-IDF lexical retrieval vs. Hybrid GraphRAG + 6-model ML,
+including Classical vs. Combined Classical + Pre-Trained intent comparisons and stage timings.
+"""
 from __future__ import annotations
 
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import numpy as np
+from sklearn.metrics import accuracy_score, f1_score
+
+
+def compare_classical_vs_hybrid_intent(
+    texts: List[str],
+    true_labels: List[str],
+    classical_clf: Any,
+    hybrid_clf: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Compare Classical-only vs. Combined Classical + Pre-Trained intent accuracy and macro-F1."""
+    if not texts or not true_labels or classical_clf is None:
+        return {
+            "sample_count": len(texts or []),
+            "classical_only": {"accuracy": 0.0, "macro_f1": 0.0},
+            "combined_hybrid": None,
+        }
+
+    c_preds = [str(p) for p in classical_clf.predict(texts)]
+    c_acc = round(float(accuracy_score(true_labels, c_preds)), 4)
+    c_f1 = round(float(f1_score(true_labels, c_preds, average="macro", zero_division=0)), 4)
+
+    hybrid_summary: Optional[Dict[str, Any]] = None
+    if hybrid_clf is not None and hasattr(hybrid_clf, "predict"):
+        h_preds = [str(p) for p in hybrid_clf.predict(texts)]
+        h_acc = round(float(accuracy_score(true_labels, h_preds)), 4)
+        h_f1 = round(float(f1_score(true_labels, h_preds, average="macro", zero_division=0)), 4)
+        hybrid_summary = {
+            "accuracy": h_acc,
+            "macro_f1": h_f1,
+            "accuracy_delta": round(h_acc - c_acc, 4),
+            "macro_f1_delta": round(h_f1 - c_f1, 4),
+        }
+
+    return {
+        "sample_count": len(texts),
+        "classical_only": {"accuracy": c_acc, "macro_f1": c_f1},
+        "combined_hybrid": hybrid_summary,
+    }
 
 
 def _summarize_ml_from_state(state: Dict[str, Any]) -> Dict[str, Any]:
@@ -12,7 +52,7 @@ def _summarize_ml_from_state(state: Dict[str, Any]) -> Dict[str, Any]:
     f1_metrics = state.get("ml_f1_metrics") or {}
     predictions = state.get("ml_predictions") or {}
     leaderboard = state.get("ml_leaderboard") or {}
-    detected_target = state.get("detected_ml_target")
+    detected_target = state.get("detected_ml_target") or state.get("detected_target")
 
     winner_model = str(leaderboard.get("winner_model", "none"))
     winner_f1: Optional[float] = None
@@ -107,6 +147,7 @@ def run_ablation_suite(
     """Run benchmark cases through lexical baseline and HybridRAGRunner, returning summary + records."""
     records: List[Dict[str, Any]] = []
     error_cases: List[Dict[str, Any]] = []
+    stage_buckets: Dict[str, List[float]] = {}
 
     tfidf_hits = 0
     hybrid_hits = 0
@@ -137,6 +178,7 @@ def run_ablation_suite(
                     "query": query,
                     "expected_intent": expected_intent,
                     "predicted_intent": "error",
+                    "intent_mode": "error",
                     "intent_match": False,
                     "tfidf_hit": False,
                     "hybrid_hit": False,
@@ -157,7 +199,14 @@ def run_ablation_suite(
             continue
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        stage_timings = state.get("stage_timings_ms") or {}
+        if isinstance(stage_timings, dict):
+            for s_name, s_val in stage_timings.items():
+                if isinstance(s_val, (int, float)):
+                    stage_buckets.setdefault(str(s_name), []).append(float(s_val))
+
         pred_intent = str(state.get("intent", "")).strip()
+        intent_mode = str(state.get("intent_mode", "classical_only")).strip()
         is_intent_match = bool(expected_intent and pred_intent == expected_intent)
         if is_intent_match:
             intent_matches += 1
@@ -202,6 +251,7 @@ def run_ablation_suite(
             "query": query,
             "expected_intent": expected_intent,
             "predicted_intent": pred_intent,
+            "intent_mode": intent_mode,
             "intent_match": is_intent_match,
             "tfidf_hit": tfidf_hit,
             "hybrid_hit": hybrid_hit,
@@ -220,6 +270,9 @@ def run_ablation_suite(
     rec_vals = [r["ml_winner_recall"] for r in records if isinstance(r.get("ml_winner_recall"), (int, float))]
     acc_vals = [r["ml_winner_accuracy"] for r in records if isinstance(r.get("ml_winner_accuracy"), (int, float))]
     q_vals = [r["ml_query_prediction"] for r in records if isinstance(r.get("ml_query_prediction"), (int, float))]
+    avg_stage_timings_ms = {
+        k: round(float(np.mean(vals)), 2) for k, vals in stage_buckets.items() if vals
+    }
 
     summary = {
         "total_queries": total,
@@ -234,6 +287,7 @@ def run_ablation_suite(
         "avg_ml_winner_accuracy": round(float(np.mean(acc_vals)), 4) if acc_vals else None,
         "avg_ml_query_prediction": round(float(np.mean(q_vals)), 4) if q_vals else None,
         "avg_latency_ms": round(float(np.mean([r["elapsed_ms"] for r in records])), 2) if records else 0.0,
+        "avg_stage_timings_ms": avg_stage_timings_ms,
     }
 
     return {

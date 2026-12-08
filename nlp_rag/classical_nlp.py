@@ -1,5 +1,7 @@
-"""Core Classical NLP module: corpus chunking, TF-IDF + N-grams lexical retrieval,
-classical ML intent classification (LogisticRegression / LinearSVC), and NMF/LDA topic modeling.
+"""Core Classical NLP + Combined Classical/Pre-Trained Hybrid module:
+corpus chunking, TF-IDF + N-grams lexical retrieval, classical ML intent classification
+(LogisticRegression / LinearSVC), hybrid pre-trained embedding intent classification,
+and NMF/LDA topic modeling.
 """
 from __future__ import annotations
 
@@ -17,6 +19,14 @@ from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.pipeline import Pipeline
 from sklearn.svm import LinearSVC
+
+try:
+    from sentence_transformers import SentenceTransformer  # type: ignore
+
+    _HAS_SENTENCE_TRANSFORMERS = True
+except Exception:  # pragma: no cover
+    SentenceTransformer = None  # type: ignore
+    _HAS_SENTENCE_TRANSFORMERS = False
 
 
 def load_corpus_chunks(corpus_dir: Path, max_words: int = 85, overlap_words: int = 15) -> List[Dict[str, Any]]:
@@ -142,29 +152,48 @@ class ClassicalIntentClassifier:
             return ["hybrid" for _ in texts]
         return [str(x) for x in self.pipeline.predict(texts)]
 
-    def predict_with_confidence(self, texts: List[str]) -> List[Dict[str, Any]]:
-        if not self._is_fit:
-            return [{"query": q, "intent": "hybrid", "confidence": 0.5} for q in texts]
-        preds = self.predict(texts)
+    def predict_proba_matrix(self, texts: List[str]) -> Tuple[List[str], np.ndarray]:
+        """Return ordered class labels and an (N, C) probability-like score matrix."""
+        if not self._is_fit or not texts:
+            default_classes = ["hybrid"]
+            return default_classes, np.ones((len(texts), 1), dtype=float)
+
         clf_step = self.pipeline.named_steps["clf"]
         tfidf_step = self.pipeline.named_steps["tfidf"]
         x_mat = tfidf_step.transform(texts)
+        classes = [str(c) for c in clf_step.classes_]
 
-        out: List[Dict[str, Any]] = []
         if hasattr(clf_step, "predict_proba"):
-            probs = clf_step.predict_proba(x_mat)
-            classes = list(clf_step.classes_)
-            for idx, pred in enumerate(preds):
-                row_probs = probs[idx]
-                conf = float(np.max(row_probs))
-                prob_map = {str(c): round(float(p), 4) for c, p in zip(classes, row_probs)}
-                out.append({"query": texts[idx], "intent": pred, "confidence": round(conf, 4), "probs": prob_map})
+            probs = np.asarray(clf_step.predict_proba(x_mat), dtype=float)
         else:
-            margins = clf_step.decision_function(x_mat)
-            for idx, pred in enumerate(preds):
-                raw_score = float(np.max(margins[idx])) if np.ndim(margins) > 1 else float(margins[idx])
-                conf = float(1.0 / (1.0 + np.exp(-raw_score)))
-                out.append({"query": texts[idx], "intent": pred, "confidence": round(conf, 4), "raw_margin": round(raw_score, 4)})
+            margins = np.asarray(clf_step.decision_function(x_mat), dtype=float)
+            if margins.ndim == 1:
+                # Binary decision function -> convert signed margin to 2-class probabilities
+                p_pos = 1.0 / (1.0 + np.exp(-margins))
+                probs = np.column_stack([1.0 - p_pos, p_pos])
+            else:
+                shifted = margins - np.max(margins, axis=1, keepdims=True)
+                exp_m = np.exp(shifted)
+                probs = exp_m / np.sum(exp_m, axis=1, keepdims=True)
+        return classes, probs
+
+    def predict_with_confidence(self, texts: List[str]) -> List[Dict[str, Any]]:
+        if not self._is_fit:
+            return [{"query": q, "intent": "hybrid", "confidence": 0.5} for q in texts]
+        classes, probs = self.predict_proba_matrix(texts)
+        out: List[Dict[str, Any]] = []
+        for idx, q in enumerate(texts):
+            row_probs = probs[idx]
+            best_idx = int(np.argmax(row_probs))
+            pred = classes[best_idx]
+            conf = float(row_probs[best_idx])
+            prob_map = {str(c): round(float(p), 4) for c, p in zip(classes, row_probs)}
+            out.append({
+                "query": q,
+                "intent": pred,
+                "confidence": round(conf, 4),
+                "probs": prob_map,
+            })
         return out
 
     def evaluate(self, texts: List[str], true_labels: List[str], cv_splits: int = 2) -> Dict[str, Any]:
@@ -195,6 +224,154 @@ class ClassicalIntentClassifier:
             "confusion_matrix": cm,
             "classification_report": report_str,
         }
+
+
+@dataclass
+class HybridIntentClassifier:
+    """Combines Classical NLP (TF-IDF 1-2 n-grams + LogReg/LinearSVC) with a Pre-Trained
+    semantic encoder (SentenceTransformer when available, with TF-IDF fallback).
+    """
+
+    classifier_type: Literal["logreg", "linearsvc"] = "logreg"
+    embedding_model_name: str = "BAAI/bge-small-en-v1.5"
+    classical_weight: float = 0.55
+    pretrained_weight: float = 0.45
+    ngram_range: Tuple[int, int] = (1, 2)
+    max_features: int = 2000
+    classical_clf: ClassicalIntentClassifier = field(init=False)
+    _semantic_clf: Optional[LogisticRegression] = field(default=None, init=False, repr=False)
+    _fallback_tfidf: Optional[TfidfVectorizer] = field(default=None, init=False, repr=False)
+    _encoder: Any = field(default=None, init=False, repr=False)
+    _encoder_backend: str = field(default="none", init=False, repr=False)
+    _is_fit: bool = field(default=False, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.classical_clf = ClassicalIntentClassifier(
+            classifier_type=self.classifier_type,
+            ngram_range=self.ngram_range,
+            max_features=self.max_features,
+        )
+
+    def _encode_pretrained(self, texts: List[str], fit_mode: bool = False) -> Optional[np.ndarray]:
+        if _HAS_SENTENCE_TRANSFORMERS and SentenceTransformer is not None:
+            try:
+                if self._encoder is None:
+                    self._encoder = SentenceTransformer(self.embedding_model_name)
+                    self._encoder_backend = f"sentence_transformers:{self.embedding_model_name}"
+                emb = self._encoder.encode(texts, normalize_embeddings=True, show_progress_bar=False)
+                return np.asarray(emb, dtype=float)
+            except Exception:
+                self._encoder = None
+
+        # Safe local fallback if sentence-transformers or HF cache is unavailable
+        if fit_mode:
+            self._fallback_tfidf = TfidfVectorizer(
+                ngram_range=(1, 2),
+                sublinear_tf=True,
+                max_features=1500,
+                lowercase=True,
+            )
+            mat = self._fallback_tfidf.fit_transform(texts).toarray()
+            self._encoder_backend = "tfidf_fallback"
+            return np.asarray(mat, dtype=float)
+
+        if self._fallback_tfidf is not None:
+            mat = self._fallback_tfidf.transform(texts).toarray()
+            return np.asarray(mat, dtype=float)
+        return None
+
+    def fit(self, texts: List[str], labels: List[str]) -> "HybridIntentClassifier":
+        if not texts or not labels:
+            self._is_fit = False
+            return self
+
+        self.classical_clf.fit(texts, labels)
+        emb = self._encode_pretrained(texts, fit_mode=True)
+        if emb is not None and len(set(labels)) >= 2:
+            clf = LogisticRegression(max_iter=1000, random_state=42)
+            clf.fit(emb, labels)
+            self._semantic_clf = clf
+        else:
+            self._semantic_clf = None
+
+        self._is_fit = True
+        return self
+
+    def predict_with_confidence(self, texts: List[str]) -> List[Dict[str, Any]]:
+        if not self._is_fit:
+            return [
+                {
+                    "query": q,
+                    "intent": "hybrid",
+                    "confidence": 0.5,
+                    "mode": "unfitted_fallback",
+                    "encoder_backend": self._encoder_backend,
+                }
+                for q in texts
+            ]
+
+        c_classes, c_probs = self.classical_clf.predict_proba_matrix(texts)
+        all_classes = list(c_classes)
+        c_aligned = c_probs.copy()
+
+        used_pretrained = False
+        p_aligned = np.zeros_like(c_aligned)
+
+        if self._semantic_clf is not None:
+            emb = self._encode_pretrained(texts, fit_mode=False)
+            if emb is not None:
+                s_classes = [str(c) for c in self._semantic_clf.classes_]
+                s_probs = np.asarray(self._semantic_clf.predict_proba(emb), dtype=float)
+                if s_classes == all_classes:
+                    p_aligned = s_probs
+                    used_pretrained = True
+                else:
+                    merged = sorted(set(all_classes) | set(s_classes))
+                    c_new = np.zeros((len(texts), len(merged)), dtype=float)
+                    p_new = np.zeros((len(texts), len(merged)), dtype=float)
+                    for i, lbl in enumerate(merged):
+                        if lbl in all_classes:
+                            c_new[:, i] = c_aligned[:, all_classes.index(lbl)]
+                        if lbl in s_classes:
+                            p_new[:, i] = s_probs[:, s_classes.index(lbl)]
+                    all_classes = merged
+                    c_aligned = c_new
+                    p_aligned = p_new
+                    used_pretrained = True
+
+        if used_pretrained:
+            w_sum = max(1e-6, float(self.classical_weight) + float(self.pretrained_weight))
+            wc = float(self.classical_weight) / w_sum
+            wp = float(self.pretrained_weight) / w_sum
+            combined_probs = wc * c_aligned + wp * p_aligned
+            mode_used = "combined_classical_pretrained"
+        else:
+            combined_probs = c_aligned
+            mode_used = "classical_only"
+
+        results: List[Dict[str, Any]] = []
+        for idx, q in enumerate(texts):
+            row = combined_probs[idx]
+            best_idx = int(np.argmax(row))
+            intent = all_classes[best_idx]
+            conf = float(row[best_idx])
+            c_best = str(all_classes[int(np.argmax(c_aligned[idx]))])
+            p_best = str(all_classes[int(np.argmax(p_aligned[idx]))]) if used_pretrained else c_best
+            prob_map = {str(c): round(float(p), 4) for c, p in zip(all_classes, row)}
+            results.append({
+                "query": q,
+                "intent": intent,
+                "confidence": round(conf, 4),
+                "mode": mode_used,
+                "encoder_backend": self._encoder_backend,
+                "classical_top_intent": c_best,
+                "pretrained_top_intent": p_best,
+                "probs": prob_map,
+            })
+        return results
+
+    def predict(self, texts: List[str]) -> List[str]:
+        return [str(item["intent"]) for item in self.predict_with_confidence(texts)]
 
 
 class TfidfLexicalRetriever:

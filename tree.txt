@@ -1,14 +1,23 @@
 .
 ├── __pycache__
 │   └── streamlit_app.cpython-311.pyc
-├── create_architecture_notebooks.sh
+├── all_f1_kdd_notebooks_01_to_06.zip
 ├── data
 │   ├── chroma_db
+│   │   ├── 4e74c0eb-8418-4637-937b-a6ea698d5bc6
+│   │   │   ├── data_level0.bin
+│   │   │   ├── header.bin
+│   │   │   ├── length.bin
+│   │   │   └── link_lists.bin
+│   │   └── chroma.sqlite3
+│   ├── chroma_db.bak
 │   │   ├── 497d1480-f333-40b2-8095-083bd90938e4
 │   │   │   ├── data_level0.bin
 │   │   │   ├── header.bin
 │   │   │   ├── length.bin
 │   │   │   └── link_lists.bin
+│   │   └── chroma.sqlite3
+│   ├── chroma_db.bak_20261206_075919
 │   │   └── chroma.sqlite3
 │   ├── gold
 │   │   ├── dim_constructors
@@ -74,7 +83,6 @@
 │       └── neo4j_graph_store.py
 ├── notebooks
 │   └── 07-nlp-hybrid-rag
-│       ├── 01_hybrid_classical_modern_rag_eval_kdd.ipynb
 │       ├── 01_hybrid_classical_modern_rag_eval.ipynb
 │       ├── 02_sec1_input_classical_orchestration.ipynb
 │       ├── 03_sec2_hybrid_multi_store_retrieval.ipynb
@@ -82,8 +90,15 @@
 │       ├── 05_sec4_compression_reranker_grader.ipynb
 │       └── 06_sec5_synthesis_and_benchmarks.ipynb
 ├── planning
+│   ├── Agentic-RAG_Multi-Agentic_RAG_Illustrated_Student_Notes-v2.pdf
+│   ├── Cross-Platform Laptop Setup Reference — F1 Hybrid Multi-Agent RAG.pdf
+│   ├── issue_fixes
+│   │   └── f1_hybrid_rag_issues_encountered_resolutions.md
+│   ├── NLP Final Group Project Proposal — F1 Hybrid Agentic RAG & Multi-Model Analytics.pdf
+│   ├── NLP_Illustrated_Student_Notes_v2.pdf
 │   ├── Unified Multi-Agentic Multi-Graph + Hybrid Multi-Store + Multi-Model Architecture.png
 │   ├── Unified Multi-Agentic Multi-Graph + Hybrid Multi-Store + Multi-Model F1 Architecture Reference.pdf
+│   ├── Unified Multi-Agentic Multi-Graph + Hybrid Multi-Store + Multi-Model Version2 Architecture.png
 │   ├── Unified_AgenticRAG_Plan.pages
 │   ├── Unified_F1_Architecture_Illustrated_KT_Reference.pdf
 │   └── Unified_F1_Architecture_KT_Guide_Component_Level.pdf
@@ -92,9 +107,11 @@
 │   ├── logs
 │   │   └── nlp_rag
 │   │       ├── hybrid_rag_20261205_075350.log
-│   │       └── hybrid_rag_20261205_075537.log
+│   │       ├── hybrid_rag_20261205_075537.log
+│   │       ├── hybrid_rag_20261206_074814.log
+│   │       └── hybrid_rag_20261206_082137.log
 │   └── run_hybrid_rag.sh
 ├── streamlit_app.py
 └── tree.txt
 
-26 directories, 72 files
+30 directories, 85 files

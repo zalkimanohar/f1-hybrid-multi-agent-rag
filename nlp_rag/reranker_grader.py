@@ -60,6 +60,7 @@ class CrossEncoderReranker:
         self.model_name = model_name
         self._model = None
         self._load_attempted = False
+        self.last_backend: str = "uninitialized"
 
     def _get_model(self):
         if not self._load_attempted:
@@ -98,6 +99,7 @@ class CrossEncoderReranker:
             scores = [self._fallback_overlap_score(query, c["text"]) for c in candidates]
             scorer_backend = "token_overlap_fallback"
 
+        self.last_backend = scorer_backend
         scored_items: List[Dict[str, Any]] = []
         for cand, score in zip(candidates, scores):
             scored_items.append({

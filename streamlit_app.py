@@ -38,16 +38,17 @@ if str(ROOT) not in sys.path:
 
 from nlp_rag.classical_nlp import (
     ClassicalIntentClassifier,
+    HybridIntentClassifier,
     TfidfLexicalRetriever,
     extract_topics,
     load_corpus_chunks,
     load_labeled_prompts,
 )
 from nlp_rag.config import CONFIG
-from nlp_rag.evaluate_pipeline import run_ablation_suite
+from nlp_rag.evaluate_pipeline import compare_classical_vs_hybrid_intent, run_ablation_suite
 from nlp_rag.graph_orchestrator import HybridRAGRunner
 
-APP_BUILD_VERSION = 6
+APP_BUILD_VERSION = 7
 
 st.set_page_config(
     page_title="F1 Hybrid NLP & Multi-Agent Workbench",
@@ -237,6 +238,13 @@ def get_classical_artifacts(_version: int = APP_BUILD_VERSION) -> Dict[str, Any]
     texts, labels = load_labeled_prompts(CONFIG.eval_prompts_path)
     clf_lr = ClassicalIntentClassifier(classifier_type="logreg", ngram_range=(1, 2)).fit(texts, labels)
     clf_svm = ClassicalIntentClassifier(classifier_type="linearsvc", ngram_range=(1, 2)).fit(texts, labels)
+    clf_hybrid = HybridIntentClassifier(
+        classifier_type="logreg",
+        embedding_model_name=CONFIG.embedding_model,
+        classical_weight=getattr(CONFIG, "classical_intent_weight", 0.55),
+        pretrained_weight=getattr(CONFIG, "pretrained_intent_weight", 0.45),
+    ).fit(texts, labels)
+    hybrid_eval = compare_classical_vs_hybrid_intent(texts, labels, clf_lr, clf_hybrid)
     nmf_topics = extract_topics([c["text"] for c in chunks], method="nmf", n_topics=3, top_terms=5)
     lda_topics = extract_topics([c["text"] for c in chunks], method="lda", n_topics=3, top_terms=5)
     return {
@@ -244,8 +252,10 @@ def get_classical_artifacts(_version: int = APP_BUILD_VERSION) -> Dict[str, Any]
         "tfidf": tfidf,
         "clf_lr": clf_lr,
         "clf_svm": clf_svm,
+        "clf_hybrid": clf_hybrid,
         "lr_eval": clf_lr.evaluate(texts, labels, cv_splits=2),
         "svm_eval": clf_svm.evaluate(texts, labels, cv_splits=2),
+        "hybrid_eval": hybrid_eval,
         "nmf_topics": nmf_topics,
         "lda_topics": lda_topics,
     }
@@ -275,10 +285,12 @@ def collect_component_health(runner: HybridRAGRunner, art: Dict[str, Any], neo_o
 
     corpus_n = len(art.get("chunks") or [])
     lr_acc = art.get("lr_eval", {}).get("accuracy", "N/A")
+    h_info = art.get("hybrid_eval", {}).get("combined_hybrid") or {}
+    h_acc = h_info.get("accuracy", "N/A")
     rows.append({
-        "Component": "1. Classical NLP (TF-IDF / LogReg / LinearSVC / NMF / LDA)",
+        "Component": "1. Classical + Pre-Trained Hybrid NLP",
         "Status": "Healthy" if corpus_n > 0 else "Empty Corpus",
-        "Details": f"{corpus_n} corpus chunks | LogReg Acc={lr_acc}",
+        "Details": f"{corpus_n} chunks | Classical Acc={lr_acc} | Hybrid Acc={h_acc}",
     })
 
     try:
@@ -349,6 +361,7 @@ def collect_component_health(runner: HybridRAGRunner, art: Dict[str, Any], neo_o
 
 def extract_supporting_agents(res: Dict[str, Any]) -> List[str]:
     intent = str(res.get("intent", "hybrid"))
+    intent_mode = str(res.get("intent_mode", "classical_only"))
     route = str(res.get("classical_route", ""))
     detected_target = str(res.get("detected_target") or "position_gain")
     sql_n = len(res.get("sql_candidates") or [])
@@ -361,7 +374,7 @@ def extract_supporting_agents(res: Dict[str, Any]) -> List[str]:
     top5_n = len(res.get("reranked_top5") or [])
     retries = int(res.get("retry_count", 0) or 0)
 
-    agents = [f"Classical Router ({intent} -> {route or 'default'})"]
+    agents = [f"Hybrid Intent Router ({intent} [{intent_mode}] -> {route or 'default'})"]
     if sql_n > 0 or intent in {"sql_stats", "hybrid"}:
         agents.append(f"SQL Tabular Agent ({sql_n} rows)")
     if graph_n > 0 or intent in {"graph_lineage", "hybrid"}:
@@ -556,9 +569,10 @@ def _render_pipeline_trace(res: Dict[str, Any], elapsed_ms: float) -> None:
     detected_target = str(res.get("detected_target") or "position_gain")
     verdict = str(res.get("grader_verdict", "N/A"))
     synth = str(res.get("synthesis_mode", "N/A")).replace("deterministic_fallback", "local_fallback")
+    i_mode = str(res.get("intent_mode", "classical_only"))
 
     stages = [
-        ("1. Intent Route", f"{res.get('intent', 'N/A')} ({float(res.get('intent_confidence', 0.0)):.2f})"),
+        ("1. Hybrid Intent", f"{res.get('intent', 'N/A')} ({float(res.get('intent_confidence', 0.0)):.2f}) [{i_mode[:8]}]"),
         ("2. Multi-Store & ML", f"SQL:{sql_n} G:{graph_n} V:{vec_n} ML:{ml_n} [{detected_target}]"),
         ("3. Reranker", f"Top-{top5_n} bge-v2-m3"),
         ("4. Grader Loop", f"{verdict} (retry {res.get('retry_count', 0)})"),
@@ -601,6 +615,7 @@ def _execute_query_safely(
             "query": prompt,
             "intent": "hybrid",
             "intent_confidence": 0.0,
+            "intent_mode": "error_guard",
             "grader_verdict": "RECURSION_GUARD",
             "grader_critique": f"Graph recursion limit hit: {exc}",
             "retry_count": getattr(CONFIG, "max_grader_loops", 2),
@@ -612,6 +627,7 @@ def _execute_query_safely(
             "ml_predictions": {},
             "ml_f1_metrics": {},
             "reranked_top5": [],
+            "stage_timings_ms": {},
         }, elapsed_ms
 
 
@@ -623,7 +639,7 @@ def main() -> None:
         <div class="hero-banner">
             <div class="hero-title">F1 Unified Multi-Agentic &amp; Hybrid NLP Workbench</div>
             <p class="hero-sub">
-                Classical TF-IDF &amp; Linear/LogReg Routing &bull; DuckDB Gold Star Schema (1950–2025) &bull;
+                Combined Classical NLP &amp; Pre-Trained Hybrid Routing &bull; DuckDB Gold Star Schema (1950–2025) &bull;
                 Neo4j/GraphML Subgraphs &bull; Chroma + TF-IDF RRF &bull; Parallel ML (6 Models: F1 &amp; X_query) &bull;
                 <code>BAAI/bge-reranker-v2-m3</code> &amp; Relevance Grader
             </p>
@@ -644,6 +660,7 @@ def main() -> None:
         st.markdown("### Runtime & Stores")
         st.caption(f"Gold Tables: `{CONFIG.gold_dir.name}/` (1950–2025)")
         st.caption(f"NLP Corpus: `{CONFIG.nlp_corpus_dir.name}/`")
+        st.caption(f"Intent Mode: `{getattr(CONFIG, 'hybrid_intent_mode', 'combined')}`")
         st.caption(f"Reranker: `{CONFIG.reranker_model.split('/')[-1]}` (Top-{CONFIG.rerank_top_k})")
         st.caption(f"Ollama: `{CONFIG.ollama_model}` @ `{CONFIG.ollama_base_url}`")
         if neo_online:
@@ -770,10 +787,15 @@ def main() -> None:
             m3.metric("Grader", str(res.get("grader_verdict", "N/A")))
             m4.metric("Retries", f"{res.get('retry_count', 0)} / {CONFIG.max_grader_loops}")
 
+            st.caption(f"**Intent Mode:** `{res.get('intent_mode') or 'classical_only'}`")
             st.caption(f"**Auto Target:** `{res.get('detected_target') or 'position_gain'}`")
             st.caption(f"**Critique:** {res.get('grader_critique', 'N/A')}")
             if res.get("rewritten_query") and res.get("rewritten_query") != res.get("query"):
                 st.caption(f"**Rewritten Query:** {res.get('rewritten_query')}")
+            timings = res.get("stage_timings_ms") or {}
+            if isinstance(timings, dict) and timings:
+                timing_str = " | ".join(f"{k}={v:.1f}ms" for k, v in timings.items())
+                st.caption(f"**Stage Latency:** `{timing_str}`")
 
         st.markdown("")
         st.markdown("#### Question Execution Breakdown: Supporting Agents, Graph, Winner ML (F1) & Accuracy")
@@ -882,14 +904,25 @@ def main() -> None:
         st.dataframe(pd.DataFrame(health_rows), use_container_width=True, hide_index=True)
 
     with tab_classical:
-        st.markdown("#### Intent Classification (TF-IDF 1–2 N-grams)")
+        st.markdown("#### Intent Classification (TF-IDF 1–2 N-grams vs. Combined Classical + Pre-Trained Hybrid)")
+
+        h_eval = art.get("hybrid_eval") or {}
+        c_only = h_eval.get("classical_only") or {}
+        h_comb = h_eval.get("combined_hybrid") or {}
+        if h_comb:
+            st.caption(
+                f"Classical-Only Acc: `{c_only.get('accuracy', 0.0):.4f}` (F1 `{c_only.get('macro_f1', 0.0):.4f}`) vs. "
+                f"Combined Hybrid Acc: `{h_comb.get('accuracy', 0.0):.4f}` (F1 `{h_comb.get('macro_f1', 0.0):.4f}`) | "
+                f"Backend: `{art['clf_hybrid']._encoder_backend}`"
+            )
 
         c1, c2 = st.columns(2, gap="medium")
         lr_pred = art["clf_lr"].predict_with_confidence([query])[0]
         svm_pred = art["clf_svm"].predict_with_confidence([query])[0]
+        hyb_pred = art["clf_hybrid"].predict_with_confidence([query])[0]
 
         with c1:
-            st.markdown("**LogisticRegression**")
+            st.markdown("**LogisticRegression (Classical)**")
             st.write(f"Predicted: **`{lr_pred['intent']}`** (confidence: `{lr_pred['confidence']:.3f}`)")
             if "probs" in lr_pred:
                 prob_df = pd.DataFrame(
@@ -902,12 +935,15 @@ def main() -> None:
             )
 
         with c2:
-            st.markdown("**LinearSVC**")
-            st.write(f"Predicted: **`{svm_pred['intent']}`** (confidence: `{svm_pred['confidence']:.3f}`)")
-            st.metric("Decision Margin", f"{svm_pred.get('raw_margin', 0.0):.4f}")
+            st.markdown("**LinearSVC (Classical) & Combined Hybrid**")
+            st.write(f"LinearSVC: **`{svm_pred['intent']}`** (conf: `{svm_pred['confidence']:.3f}`)")
+            st.write(
+                f"Combined Hybrid: **`{hyb_pred['intent']}`** (conf: `{hyb_pred['confidence']:.3f}`, "
+                f"classical=`{hyb_pred.get('classical_top_intent')}`, semantic=`{hyb_pred.get('pretrained_top_intent')}`)"
+            )
+            st.metric("LinearSVC Margin", f"{svm_pred.get('raw_margin', 0.0):.4f}")
             st.caption(
-                f"Train Acc: {art['svm_eval']['accuracy']:.2f} | Macro-F1: {art['svm_eval']['macro_f1']:.2f} | "
-                f"CV F1: {art['svm_eval']['cv_macro_f1']}"
+                f"SVM Train Acc: {art['svm_eval']['accuracy']:.2f} | Macro-F1: {art['svm_eval']['macro_f1']:.2f}"
             )
             with st.expander("Confusion Matrix (LinearSVC)"):
                 cm_df = pd.DataFrame(
@@ -958,6 +994,12 @@ def main() -> None:
             k3.metric("Hybrid Hit Rate", f"{s['hybrid_reranked_hit_rate']:.2f}")
             k4.metric("Intent Accuracy", f"{s['intent_accuracy']:.2f}")
             k5.metric("Grader Pass Rate", f"{s['grader_pass_rate']:.2f}")
+
+            if s.get("avg_stage_timings_ms"):
+                st.caption(
+                    "Avg Stage Latency (ms): "
+                    + " | ".join(f"{k}={v:.1f}ms" for k, v in s["avg_stage_timings_ms"].items())
+                )
 
             chart_df = pd.DataFrame({
                 "Score": [
